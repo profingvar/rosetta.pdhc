@@ -37,16 +37,18 @@ def test_helper_new_name_wins(monkeypatch):
     assert eps_env("BASE_URL") == NEW
 
 
-def test_helper_old_name_still_works(monkeypatch):
+# Phase 4 (#1028, 2026-12-04): the IPS_* fallback is REMOVED. Each test that
+# proved the old name still worked now proves the old name is never read.
+def test_helper_old_name_is_never_read(monkeypatch):
     monkeypatch.setenv("IPS_BASE_URL", OLD)
-    assert eps_env("BASE_URL") == OLD
+    assert eps_env("BASE_URL") == ""
 
 
-def test_helper_blank_new_name_falls_back(monkeypatch):
+def test_helper_blank_new_name_does_not_fall_back(monkeypatch):
     # docker-compose `${EPS_BASE_URL:-}` hands an absent key over as "".
     monkeypatch.setenv("EPS_BASE_URL", "  ")
     monkeypatch.setenv("IPS_BASE_URL", OLD)
-    assert eps_env("BASE_URL") == OLD
+    assert eps_env("BASE_URL") == "  "      # blank stays blank: not configured
 
 
 def test_helper_both_unset_is_unset():
@@ -67,9 +69,9 @@ def test_config_new_name_wins(monkeypatch):
     assert _cfg()["IPS_BASE_URL"] == NEW
 
 
-def test_config_old_name_still_works(monkeypatch):
+def test_config_old_name_is_never_read(monkeypatch):
     monkeypatch.setenv("IPS_BASE_URL", OLD)
-    assert _cfg()["IPS_BASE_URL"] == OLD
+    assert _cfg()["IPS_BASE_URL"] == ""
 
 
 def test_config_both_unset_is_empty():
@@ -98,9 +100,16 @@ def test_consent_fallback_new_name_wins(monkeypatch):
     assert _filter_url(monkeypatch).startswith(NEW + "/api/v1/")
 
 
-def test_consent_fallback_old_name_still_works(monkeypatch):
+def test_consent_old_name_alone_fails_closed_by_name(monkeypatch):
     monkeypatch.setenv("IPS_BASE_URL", OLD)
-    assert _filter_url(monkeypatch).startswith(OLD + "/api/v1/")
+    app = create_app({"TESTING": True,
+                      "SQLALCHEMY_DATABASE_URI": "sqlite:///:memory:",
+                      "IPS_BASE_URL": ""})
+    with app.test_request_context("/"), \
+            patch.object(ac.requests, "post") as post:
+        with pytest.raises(ac.IpsUnreachable, match="EPS_BASE_URL"):
+            ac._analysis_filter(["p"], "statistics", [])
+    post.assert_not_called()
 
 
 def test_consent_both_unset_fails_closed_by_name():

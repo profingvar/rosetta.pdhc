@@ -172,3 +172,5 @@ app/tests/test_converters.py (edit — openEHR tests updated to FLAT + mapped co
 - app/tests/test_disclosure_1058.py (NEW, 19 tests; record's validation rules)
 - .env.example — RECORD_BASE_URL, RECORD_DISCLOSURE_KEY
 - progress.md, changed_files.md
+
+- 2026-12-04 #1028 (phase 4 of #1015): eps_env reads EPS_* only - the IPS_* fallback is removed; tests flipped to "the old name is never read"; .env.example note
