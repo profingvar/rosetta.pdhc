@@ -53,14 +53,21 @@ def test_all_realisable_true_when_every_concept_maps():
 
 
 # ---- endpoint ----------------------------------------------------------
+# DEBT-30: the service key now fails closed when blank, so every endpoint
+# call carries the key; TESTING lets the app boot without prod secrets.
+KEY = {"X-Service-Key": "secret"}
+
+
 def _client(**cfg):
-    app = create_app(cfg or None)
-    return app.test_client()
+    base = {"TESTING": True, "AUTH_MODE": "off", "ROSETTA_SERVICE_KEY": "secret"}
+    base.update(cfg)
+    return create_app(base).test_client()
 
 
 def test_endpoint_accepts_concept_guids():
     c = _client()
-    resp = c.post("/api/v1/openehr/realisable", json={"concept_guids": [BP_SYSTOLIC, UNMAPPED]})
+    resp = c.post("/api/v1/openehr/realisable", json={"concept_guids": [BP_SYSTOLIC, UNMAPPED]},
+                  headers=KEY)
     assert resp.status_code == 200
     body = resp.get_json()
     assert body["total"] == 2 and body["realisable_count"] == 1
@@ -70,7 +77,7 @@ def test_endpoint_accepts_plandef_shape():
     c = _client()
     resp = c.post("/api/v1/openehr/realisable",
                   json={"transactions": [{"concept_guid": BP_SYSTOLIC}],
-                        "goals": [{"concept_guid": TEMPERATURE}]})
+                        "goals": [{"concept_guid": TEMPERATURE}]}, headers=KEY)
     assert resp.status_code == 200
     assert resp.get_json()["all_realisable"] is True
 

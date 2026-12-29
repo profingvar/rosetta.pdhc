@@ -14,7 +14,8 @@
     <li><a href="{{ url_for('views.landing') }}" {% if request.endpoint == 'views.landing' %}class="active"{% endif %}>Patients</a></li>
     <li class="nav-separator"></li>
     <li>
-      <form method="post" action="{{ url_for('views.refresh') }}" style="margin:0;">
+      <form method="post" action="{{ url_for('views.refresh') }}" style="margin:0;"
+            onsubmit="return confirm('Pull the latest observations from gateway.pdhc for your organisations?');">
         <button type="submit" class="btn btn-sm" style="color:rgba(255,255,255,0.9);background:rgba(255,255,255,0.15);border:none;cursor:pointer;">Refresh</button>
       </form>
     </li>

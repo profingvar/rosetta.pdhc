@@ -6,7 +6,7 @@ from collections import defaultdict
 from datetime import datetime, timezone, timedelta
 from flask import Blueprint, render_template, request, abort, g, redirect, url_for, flash, current_app, session
 from app.models import db, ObservationCache, FhirRepresentation, OpenEhrRepresentation, OmopMeasurement, ConversionLog, RefreshLog, AuditLog
-from app.auth import scope_to_user_orgs, org_guids_for
+from app.auth import scope_to_user_orgs, org_guids_for, require_patient_in_scope
 from app.services.gateway_client import refresh_org, GatewayClient
 from app.services.analysis_consent import check_patient_allowed
 from app.services.fhir_converter import convert_patient_fhir
@@ -120,6 +120,7 @@ def patient(guid):
 
 @bp.post("/patient/<guid>/convert")
 def convert(guid):
+    require_patient_in_scope(guid)  # DEBT-29 — caller's organisations only
     check_patient_allowed(guid)  # #422
     fhir_n = convert_patient_fhir(guid)
     openehr_n = convert_patient_openehr(guid)

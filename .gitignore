@@ -17,3 +17,7 @@ results/
 logs/
 *.log
 *.pid
+
+# DEBT-31 — operator backups (may hold secrets) and pre-change snapshots
+.env.bak*
+*.pre*

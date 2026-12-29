@@ -13,3 +13,9 @@ results/
 .git/
 .DS_Store
 tests/
+# DEBT-31: `tests/` only matches the build-context root; the suite lives here.
+app/tests/
+# DEBT-31 — pre-change snapshots and stray env files never enter the image
+**/*.pre*
+.env.*
+!.env.example

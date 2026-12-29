@@ -2,22 +2,21 @@
 
 AUTH_MODE=off  → dev SU user (Rule 23).
 AUTH_MODE=sso  → OAuth against sso.pdhc (Rule 24, analysis phase).
+
+There is no local-password login. The legacy ``flask create-su`` command
+(unsalted SHA-256, never verified anywhere) was removed in DEBT-30; SU
+rights come from sso.pdhc's ``is_su_admin``.
 """
 from __future__ import annotations
 
-import hashlib
 from types import SimpleNamespace
 from typing import Optional
+from urllib.parse import urlsplit
 
-import click
 import requests
 from flask import current_app, g, request, session, redirect, url_for, abort
 
-from app.models import db, User
-
-
-def _hash(pw: str) -> str:
-    return hashlib.sha256(pw.encode()).hexdigest()
+from app.models import db, User, ObservationCache
 
 
 _DEV_BLOB = {
@@ -137,12 +136,12 @@ def install_request_loader(app):
             return None
         token = session.get("sso_token")
         if not token:
-            session["sso_next"] = request.url
+            session["sso_next"] = _request_path()
             return redirect(url_for("auth.login"))
         blob = validate_sso_token(token)
         if not blob:
             session.clear()
-            session["sso_next"] = request.url
+            session["sso_next"] = _request_path()
             return redirect(url_for("auth.login"))
         session["access_blob"] = blob
         # Ticket #54 / SSO #43: forced password reset — bounce to SSO's
@@ -173,17 +172,50 @@ def scope_to_user_orgs(query, model_attr):
     return query.filter(model_attr.in_(orgs))
 
 
-def register_cli(app):
-    @app.cli.command("create-su")
-    @click.option("--username", required=True)
-    @click.option("--password", required=True)
-    def create_su(username, password):
-        existing = User.query.filter_by(username=username).first()
-        if existing:
-            existing.is_su = True
-            existing.is_admin = True
-            existing.password_hash = _hash(password)
-        else:
-            db.session.add(User(username=username, password_hash=_hash(password), is_su=True, is_admin=True))
-        db.session.commit()
-        click.echo(f"SU {username} ready")
+def _request_path() -> str:
+    """The current request as a same-origin relative path (for sso_next)."""
+    fp = request.full_path
+    return fp[:-1] if fp.endswith("?") else fp
+
+
+def safe_next_path(candidate, default: str) -> str:
+    """DEBT-30: only same-origin relative paths may be a post-login target.
+
+    Rejects absolute URLs (``https://evil``), scheme-relative ``//evil``,
+    backslash tricks (``/\\evil``), and control characters. Anything else
+    falls back to ``default``.
+    """
+    if not candidate or not isinstance(candidate, str):
+        return default
+    if not candidate.startswith("/") or candidate.startswith("//"):
+        return default
+    if "\\" in candidate or any(ord(ch) < 32 or ord(ch) == 127 for ch in candidate):
+        return default
+    parts = urlsplit(candidate)
+    if parts.scheme or parts.netloc:
+        return default
+    return candidate
+
+
+def require_patient_in_scope(patient_guid: str) -> None:
+    """DEBT-29: abort(403) unless the caller may see this patient.
+
+    SU admins (is_su_admin) see all. Everyone else must hold an authorised
+    organisation (Zone-1 care units, see _scope_org_guids) under which this
+    patient has cached observations — the same rule as the patient view and
+    the X1 audit's same_unit basis. No org, or no overlap, is 403 (not 404),
+    so out-of-scope callers cannot probe which patients exist.
+    """
+    user = g.current_user
+    if getattr(user, "is_admin", False):
+        return
+    orgs = org_guids_for(user)
+    if not orgs:
+        abort(403)
+    hit = (ObservationCache.query
+           .filter(ObservationCache.patient_guid == patient_guid,
+                   ObservationCache.org_guid.in_(orgs))
+           .first())
+    if hit is None:
+        abort(403)
+

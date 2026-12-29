@@ -5,16 +5,18 @@ analysis-filter call, per-route gating, and the fail-closed path.
 """
 from __future__ import annotations
 
+from datetime import datetime, timezone
 from unittest.mock import patch
 
 import pytest
 
 from app import create_app
-from app.models import db, FhirRepresentation
+from app.models import db, ObservationCache, FhirRepresentation
 from app.services import analysis_consent as ac
 
 PAT = "7e1c2f00-0000-4000-8000-000000000001"
 OBS = "7e1c2f00-0000-4000-8000-000000000002"
+ORG = "7e1c2f00-0000-4000-8000-00000000f001"  # the caller's care unit
 
 
 @pytest.fixture
@@ -27,6 +29,11 @@ def app():
     })
     with app.app_context():
         db.create_all()
+        # DEBT-29: the patient must be cached under the caller's org for a
+        # non-admin read to be in scope.
+        db.session.add(ObservationCache(
+            guid=OBS, source_obs_guid=OBS, patient_guid=PAT, org_guid=ORG,
+            concept_guid=OBS, concept_name="test", observed_at=datetime.now(timezone.utc)))
         db.session.add(FhirRepresentation(
             patient_guid=PAT, resource_type="Observation",
             observation_cache_guid=OBS,
@@ -87,7 +94,7 @@ def _dev_blob_professional(app):
     blob = dict(rosetta_auth._DEV_BLOB)
     blob["is_su_admin"] = False
     blob["affiliations"] = [{"affiliation_guid": "a1", "role": "doctor",
-                             "care_unit_guid": "u1"}]
+                             "care_unit_guid": ORG}]
 
     @app.before_request
     def _override():

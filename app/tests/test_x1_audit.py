@@ -1,15 +1,17 @@
 """X1 (#407) — read-audit tuple emission on rosetta patient reads."""
+from datetime import datetime, timezone
 from unittest.mock import patch
 
 import pytest
 
 from app import create_app
-from app.models import db, AuditLog, FhirRepresentation
+from app.models import db, ObservationCache, AuditLog, FhirRepresentation
 from app.services import analysis_consent as ac
 
 PAT = "7e1c2f00-0000-4000-8000-0000000000a1"
 PERSON = "7e1c2f00-0000-4000-8000-0000000000b1"
 OBS = "7e1c2f00-0000-4000-8000-0000000000a2"
+ORG = "7e1c2f00-0000-4000-8000-00000000f001"  # the caller's care unit
 
 
 @pytest.fixture
@@ -22,6 +24,11 @@ def app():
     })
     with app.app_context():
         db.create_all()
+        # DEBT-29: the patient must be cached under the caller's org for a
+        # non-admin read to be in scope.
+        db.session.add(ObservationCache(
+            guid=OBS, source_obs_guid=OBS, patient_guid=PAT, org_guid=ORG,
+            concept_guid=OBS, concept_name="test", observed_at=datetime.now(timezone.utc)))
         db.session.add(FhirRepresentation(
             patient_guid=PAT, resource_type="Observation",
             observation_cache_guid=OBS,
@@ -38,7 +45,7 @@ def _blob_researcher(app):
     blob["active_affiliation_guid"] = "aff-1"
     blob["affiliations"] = [{
         "affiliation_guid": "aff-1", "role": "Researcher",
-        "role_guid": "role-researcher", "care_unit_guid": "u1",
+        "role_guid": "role-researcher", "care_unit_guid": ORG,
         "research_project_guids": ["p1"],
     }]
 

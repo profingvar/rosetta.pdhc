@@ -77,13 +77,13 @@ modelling endpoints** (they carry no patient data; guarded by service key
 instead — §3a).
 
 - `GET /healthz` → `{status:"ok"|"degraded", service:"rosetta.pdhc",
-  database:"connected"|"unavailable", auth_mode}` with a real `SELECT 1` DB
+  database:"connected"|"unavailable"}` (no `auth_mode` since DEBT-30) with a real `SELECT 1` DB
   probe (200/`ok`, 503/`degraded`); CORS `Access-Control-Allow-Origin:
   https://www.pdhc.se`, `Vary: Origin`, `Cache-Control: no-store`.
-- `GET /metadata` → FHIR R5 CapabilityStatement (`fhirVersion` 5.0.0). NOTE:
-  the openEHR resource/operation `documentation` strings in the current
-  CapabilityStatement still describe the old `report-result.v1` shape and are
-  cosmetically stale relative to the FLAT reality below.
+- `GET /metadata` → FHIR R5 CapabilityStatement (`fhirVersion` 5.0.0). The
+  openEHR resource/operation `documentation` strings describe the FLAT
+  (simSDT) compositions keyed by `template_id` (corrected in DEBT-31; they
+  used to name the old `report-result.v1` shape).
 
 ## 3. The three converters (`app/services/`)
 
@@ -230,7 +230,19 @@ identity, #505) → `e0a1b2c3d4e5` (`openehr_delivery`, #506). Single head:
 
 **Auth (`app/auth.py`)**
 
-- **AUTH_MODE=off** (dev): no login; dev SU user, `effective_phases=["analysis"]`.
+- **AUTH_MODE defaults to `sso`** (DEBT-30). **AUTH_MODE=off** (dev/test
+  only): no login; dev SU user, `effective_phases=["analysis"]`.
+- **Boot guards (INV-04 fail-closed, DEBT-30)**: unless `TESTING=True` or
+  `ROSETTA_ENV=development`, `create_app()` raises and the app does not start
+  if `AUTH_MODE` is not `sso`, `SECRET_KEY` is empty/a placeholder/shorter
+  than 16 chars, or `DATABASE_URL` is empty or SQLite. `FLASK_ENV` does not
+  unlock this. In dev/test an empty `SECRET_KEY` becomes a random
+  per-process key.
+- **Login redirect (DEBT-30)**: `/auth/login?next=` and the stored
+  `sso_next` accept same-origin relative paths only (`safe_next_path`);
+  absolute, `//host` and backslash targets fall back to `/`. The callback
+  rejects a missing/empty OAuth `state`.
+- **ProxyFix** (`x_for=1, x_proto=1, x_host=1`) trusts one proxy hop.
 - **AUTH_MODE=sso** (prod): token forwarded to gateway as
   `Authorization: Bearer`; validated against
   `sso.pdhc.se/api/auth/me/service` with `SSO_CLIENT_ID`/`SSO_CLIENT_SECRET`.
@@ -240,11 +252,16 @@ identity, #505) → `e0a1b2c3d4e5` (`openehr_delivery`, #506). Single head:
 - **Zone-1 org scope (M0 #417)**: non-admins filtered by
   `affiliations[].care_unit_guid` (legacy fallback `organization_ids`) via
   `scope_to_user_orgs()`; admins unscoped and may seed refresh from
-  `DEFAULT_ORG_GUIDS`.
+  `DEFAULT_ORG_GUIDS`. The per-patient API (`/api/v1/patient/<guid>/{fhir,
+  openehr,omop}`) and `POST /patient/<guid>/convert` call
+  `require_patient_in_scope()` (DEBT-29): a non-admin needs a cached
+  observation of that patient under one of their care units, otherwise 403
+  (also for unknown patients, so existence is not revealed).
 - **Service-key path**: the two `/api/v1/openehr/*` modelling endpoints are
   public to the SSO layer and instead require `X-Service-Key` ==
-  `ROSETTA_SERVICE_KEY` (`_service_key_ok`). Blank key ⇒ open (dev); set ⇒
-  required (prod). Shared secret — must be byte-identical to plan.pdhc's copy.
+  `ROSETTA_SERVICE_KEY` (`_service_key_ok`, `hmac.compare_digest`). Blank
+  key ⇒ every call refused with 401 (fail-closed since DEBT-30); set ⇒
+  required. Shared secret — must be byte-identical to plan.pdhc's copy.
 
 **Consent (#422), fail-closed** — `analysis_consent.check_patient_allowed()`
 calls ips.pdhc `POST /api/v1/patients/analysis-filter` (contract in
@@ -267,18 +284,20 @@ kontrollör audit.
 ```
 FLASK_APP=app:create_app
 APP_PORT=9092
-DB_HOST / DB_PORT=9091 / DB_NAME=rosetta_pdhc_db / DB_USER / DB_PASSWORD
-DATABASE_URL=postgresql+psycopg2://…:9091/rosetta_pdhc_db
-AUTH_MODE=off|sso
+ROSETTA_ENV=                           # development => boot guards off, AUTH_MODE=off allowed
+DB_NAME=rosetta_pdhc_db / DB_USER / DB_PASSWORD   # DB_PASSWORD required by docker-compose (no default)
+DATABASE_URL=postgresql+psycopg2://…/rosetta_pdhc_db   # set by docker-compose for the container; required, not SQLite
+AUTH_MODE=sso                          # default sso; off only in dev/test
 SSO_BASE_URL=https://sso.pdhc.se   SSO_CLIENT_ID / SSO_CLIENT_SECRET
 SSO_CALLBACK_URL=https://rosetta.pdhc.se/auth/callback
 GATEWAY_BASE_URL=https://gateway.pdhc.se
 EPS_BASE_URL=https://eps.pdhc.se       # #422 consent; fail-closed if unset
 IPS_BASE_URL=                          # DEPRECATED fallback, leave blank; read only when EPS_BASE_URL is blank (#1018)
-SECRET_KEY / DEFAULT_ORG_GUIDS
+SECRET_KEY                             # required, random, >=16 chars
+DEFAULT_ORG_GUIDS / SESSION_COOKIE_SECURE
 
 # #523/#524 — modelling endpoints: shared secret with plan.pdhc.
-# Blank => endpoints OPEN (dev); set => X-Service-Key required (prod).
+# Blank => endpoints refuse every call (401); set => X-Service-Key required.
 ROSETTA_SERVICE_KEY=
 
 # #505/#506 — openEHR delivery (the only write path).
@@ -293,14 +312,15 @@ OEHR_TOKEN=                                         # reserved for the future sp
 
 ## 8. Deployment
 
-Single `db` service via docker-compose (postgres:16); app runs under gunicorn
-via `./start.sh`:
+Containerised (#165): docker-compose runs `db` (postgres:16, loopback 9091)
+and `app` (gunicorn in the image, loopback 9092), both
+`restart: unless-stopped`. `./start.sh` (the live script, committed in
+DEBT-31):
 
-- Kills the previous gunicorn (PID file under `.shared/`), ensures Docker/DB
-  up, runs `flask db upgrade`.
-- Launches gunicorn: 2 workers, 120 s timeout, 500 max-requests/worker, bound
-  to `127.0.0.1:9092`; logs under `.shared/logs/`.
-- Bounded `/healthz` smoke (10×1 s) before declaring up.
+- Stops any leftover bare-metal gunicorn on 9092 (never touches 9091).
+- `docker-compose up -d` (no `--build`, no `flask db upgrade` — run those
+  deliberately when a release needs them).
+- Bounded `/healthz` smoke (30×2 s); on failure prints the last app logs.
 - Reverse proxy terminates TLS and forwards to `127.0.0.1:9092` at
   `rosetta.pdhc.se`.
 
@@ -319,7 +339,8 @@ target is the Phanera sandbox.
 (FLAT round-trip), `test_analysis_consent` (purpose derivation + ips
 filter, #422), `test_reform_scope` (Zone-1 org scoping, #417), `test_session_propagation`
 (X-Operator-Session-Id, #408), `test_x1_audit` (audit tuple, #407),
-`test_concept_map` (#503 registry).
+`test_concept_map` (#503 registry), `test_qc_rosetta_hardening` (DEBT-29/30:
+org scoping, service key, boot guards, login redirect/state).
 
 ## Port Allocation
 

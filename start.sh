@@ -1,134 +1,66 @@
 #!/usr/bin/env bash
-# rosetta.pdhc prod entry point (Rule 16 / CLAUDE.md §6).
-#
-# Patterned on gateway.pdhc.se/safe_restart.sh. Changes from the prior version:
-#   - gunicorn daemon (was flask dev server — CLAUDE.md §6 violation)
-#   - OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES (macOS fork-safety; prevents
-#     the post-max-requests SIGKILL spiral that hit gateway.pdhc 2026-04-16)
-#   - pid file under shared/ (survives release swaps per CLAUDE.md §7)
-#   - binds 127.0.0.1 only (was 0.0.0.0 in script text — CLAUDE.md §3)
-#   - kills only port 9092 (app). NEVER kills 9091 — that's the docker DB
-#     forward, and killing it triggers the Colima host↔VM socket break (see
-#     feedback memory "Colima socket-forwarding break → colima restart").
-#   - bounded health-check exit (no more blocking `wait`)
-set -e
+# ============================================================
+# rosetta.pdhc — start.sh  (containerised, ticket #165 / Option C #157, 2026-05-25)
+# App + DB both run as Docker containers (compose project "rosetta_pdhc").
+#   - restart: unless-stopped -> survives reboots (#154)
+#   - image carries its own Python -> immune to host brew upgrades (#153)
+# Replaces the bare-metal gunicorn model (start.sh.baremetal.bak.20260525).
+# Release-symlink layout; build context + compose live in current/.
+# COMPOSE_PROJECT_NAME=rosetta_pdhc MUST stay (volume
+# rosetta_pdhc_rosetta_pdhc_pgdata). Health /healthz. NEVER kill DB 9091.
+# ============================================================
+set -uo pipefail
+export PATH=/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin
 
-export PATH="/opt/homebrew/bin:/usr/local/bin:$PATH"
-# macOS ObjC fork-safety: CoreFoundation in parent poisons fork()s; setting
-# this env var before gunicorn prevents the SIGKILL spiral after worker recycles.
-export OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
+APP_PORT=9092
 
-PROJECT_DIR="$(cd "$(dirname "$0")" && pwd -P)"
+info() { echo -e "\033[0;32m[rosetta]\033[0m $*"; }
+err()  { echo -e "\033[0;31m[rosetta]\033[0m $*"; }
+dc()   { docker-compose "$@"; }
 
-# Layout detect: prod uses release-symlink (current/ -> releases/TS/) with SHARED
-# as a sibling of current/; local dev is a flat repo, so SHARED lives inside it.
-if [ -L "$PROJECT_DIR/../../current" ] && [ -d "$PROJECT_DIR/../../shared" ]; then
-    ROOT="$(cd "$PROJECT_DIR/../.." && pwd -P)"   # /usr/local/www/rosetta.pdhc
-    SHARED="$ROOT/shared"
-else
-    ROOT="$PROJECT_DIR"
-    SHARED="$ROOT/.shared"
-fi
-APP_PORT="${APP_PORT:-9092}"
-PID_FILE="$SHARED/gunicorn.pid"
-LOG_DIR="$SHARED/logs"
-HEALTH_URL="http://127.0.0.1:${APP_PORT}/healthz"
-
-mkdir -p "$LOG_DIR"
-
-echo "=== rosetta.pdhc start — $(date -u +%Y-%m-%dT%H:%M:%SZ) ==="
-echo "  PROJECT_DIR: $PROJECT_DIR"
-echo "  SHARED:      $SHARED"
-echo "  APP_PORT:    $APP_PORT"
-
-# Step 1: Stop any existing process (gunicorn master via pid file, or a stale flask dev server on the app port).
-echo "Stopping existing application..."
-if [ -f "$PID_FILE" ]; then
-    OLD_PID=$(cat "$PID_FILE" 2>/dev/null || true)
-    if [ -n "$OLD_PID" ]; then
-        kill -TERM "$OLD_PID" 2>/dev/null || true
-        for i in 1 2 3 4 5 6 7 8 9 10; do
-            kill -0 "$OLD_PID" 2>/dev/null || break
-            sleep 1
-        done
-        kill -9 "$OLD_PID" 2>/dev/null || true
-    fi
-    rm -f "$PID_FILE"
-fi
-# Belt-and-braces for non-pid-file leftovers (e.g. legacy flask-dev process).
-# IMPORTANT: only port 9092 (app). NEVER 9091 (docker DB forward) — killing the
-# docker-proxy on 9091 triggers the colima host↔VM socket bridge break.
-lsof -ti :"$APP_PORT" 2>/dev/null | xargs kill -TERM 2>/dev/null || true
-sleep 1
-lsof -ti :"$APP_PORT" 2>/dev/null | xargs kill -9 2>/dev/null || true
-
-# Step 2: Ensure docker is reachable (do NOT start/restart colima unprompted).
-cd "$PROJECT_DIR"
+info "=== rosetta.pdhc starting (containerised) ==="
+unset DOCKER_HOST || true
+docker context use colima >/dev/null 2>&1 || true
 if ! docker info >/dev/null 2>&1; then
-    echo "ERROR: 'docker info' failed — host↔VM socket bridge is likely down."
-    echo "       Operator should run 'colima restart' and re-run this script."
+    err "Docker not running — run restart_all.sh first."
     exit 1
 fi
-DC="docker compose"
-command -v docker-compose >/dev/null 2>&1 && DC="docker-compose"
 
-echo "Loading .env..."
-set -a; . ./.env; set +a
+cd "$SCRIPT_DIR"
 
-# Step 3: Ensure Postgres container is up (re-creating only if missing).
-if ! docker ps --format '{{.Names}}' | grep -q '^rosetta_pdhc_db$'; then
-    echo "Starting rosetta_pdhc_db..."
-    $DC -p rosetta_pdhc up -d db
+# Legacy cleanup: stop any leftover bare-metal gunicorn holding :9092.
+# (bare-metal pid file lived under ../../shared/gunicorn.pid)
+for pf in "$SCRIPT_DIR/gunicorn.pid" "$SCRIPT_DIR/../../shared/gunicorn.pid" "$SCRIPT_DIR/../shared/gunicorn.pid"; do
+    if [ -f "$pf" ]; then
+        kill "$(cat "$pf")" 2>/dev/null || true
+        rm -f "$pf"
+        info "stopped legacy bare-metal gunicorn ($pf)"
+    fi
+done
+# Belt-and-braces: a non-docker listener on 9092 only (never touch 9091).
+for lp in $(lsof -nP -iTCP:"$APP_PORT" -sTCP:LISTEN -t 2>/dev/null); do
+    if ! ps -p "$lp" -o command= 2>/dev/null | grep -qi docker; then
+        kill "$lp" 2>/dev/null || true
+        info "freed stray non-docker listener on :$APP_PORT (pid $lp)"
+    fi
+done
+
+info "bringing up db + app containers..."
+dc up -d 2>&1 | tail -6
+
+info "waiting for /healthz on 127.0.0.1:$APP_PORT ..."
+ok=0
+for i in $(seq 1 30); do
+    if curl -sf -m 4 "http://127.0.0.1:$APP_PORT/healthz" >/dev/null 2>&1; then ok=1; break; fi
+    sleep 2
+done
+if [ "$ok" = "1" ]; then
+    info "=== rosetta.pdhc up (containerised) on 127.0.0.1:$APP_PORT ==="
+    info "  app: docker container rosetta_pdhc_app (restart=unless-stopped)"
+    info "  db:  docker container rosetta_pdhc_db  (port 9091, loopback)"
+else
+    err "NOT healthy after 60s. Last app logs:"
+    dc logs --tail 30 app
+    exit 1
 fi
-echo "Waiting for Postgres..."
-for i in 1 2 3 4 5 6 7 8 9 10; do
-    if docker exec rosetta_pdhc_db pg_isready -U "$DB_USER" -d "$DB_NAME" >/dev/null 2>&1; then
-        echo "  DB ready after ${i}s"
-        break
-    fi
-    if [ "$i" -eq 10 ]; then
-        echo "ERROR: Postgres not ready after 10s — abort"
-        exit 1
-    fi
-    sleep 1
-done
-
-# Step 4: Activate venv + run migrations.
-echo "Activating venv..."
-# shellcheck disable=SC1091
-. app/.venv/bin/activate
-
-echo "Running migrations..."
-FLASK_APP=app:create_app flask db upgrade 2>/dev/null || echo "  (no pending migrations or first run)"
-
-# Step 5: Start gunicorn as daemon.
-echo "Starting gunicorn on 127.0.0.1:${APP_PORT}..."
-gunicorn \
-    --bind "127.0.0.1:${APP_PORT}" \
-    --workers 2 \
-    --timeout 120 \
-    --graceful-timeout 30 \
-    --max-requests 500 \
-    --max-requests-jitter 50 \
-    --daemon \
-    --pid "$PID_FILE" \
-    --access-logfile "$LOG_DIR/gunicorn.access.log" \
-    --error-logfile  "$LOG_DIR/gunicorn.error.log" \
-    "app:create_app()"
-
-# Step 6: Bounded health check.
-echo "Verifying health..."
-for i in 1 2 3 4 5 6 7 8 9 10; do
-    sleep 1
-    code=$(curl -s -o /dev/null -w "%{http_code}" "$HEALTH_URL" 2>/dev/null || echo "000")
-    if [ "$code" = "200" ]; then
-        echo "Health check: OK (attempt $i)"
-        echo "PID: $(cat "$PID_FILE" 2>/dev/null || echo unknown)"
-        exit 0
-    fi
-    echo "  attempt $i: HTTP $code"
-done
-echo "ERROR: health check failed after 10 attempts."
-echo "Last 40 lines of $LOG_DIR/gunicorn.error.log:"
-tail -40 "$LOG_DIR/gunicorn.error.log" 2>/dev/null
-exit 1

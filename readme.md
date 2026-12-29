@@ -112,7 +112,7 @@ in three clinical data standards (FHIR R5, openEHR, OMOP CDM).
 ### 6.a AUTH_MODE=off for development (Rule 23)
 ### 6.b SSO integration (Rule 24, Rule 26)
 - analysis phase gate, org-scoped
-- Bootstrap SU via `flask create-su`
+- SU rights come from sso.pdhc (`is_su_admin`); there is no local password login (the old `flask create-su` was removed in DEBT-30)
 
 ### 6.c API keys
 - Storage: `.env` file, never committed

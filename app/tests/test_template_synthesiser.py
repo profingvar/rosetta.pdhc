@@ -51,13 +51,20 @@ def test_dedup_counts_once():
 
 
 # ---- endpoint ----------------------------------------------------------
+# DEBT-30: the service key now fails closed when blank, so every endpoint
+# call carries the key; TESTING lets the app boot without prod secrets.
+KEY = {"X-Service-Key": "secret"}
+
+
 def _client(**cfg):
-    return create_app(cfg or None).test_client()
+    base = {"TESTING": True, "AUTH_MODE": "off", "ROSETTA_SERVICE_KEY": "secret"}
+    base.update(cfg)
+    return create_app(base).test_client()
 
 
 def test_endpoint_concept_guids():
     r = _client().post("/api/v1/openehr/template-spec",
-                       json={"concept_guids": [BP_SYSTOLIC, LEUKOCYTES]})
+                       json={"concept_guids": [BP_SYSTOLIC, LEUKOCYTES]}, headers=KEY)
     assert r.status_code == 200
     body = r.get_json()
     assert body["summary"]["templates_total"] == 2
@@ -66,7 +73,7 @@ def test_endpoint_concept_guids():
 def test_endpoint_plandef_shape():
     r = _client().post("/api/v1/openehr/template-spec",
                        json={"transactions": [{"concept_guid": BP_SYSTOLIC},
-                                              {"concept_guid": TEMPERATURE}]})
+                                              {"concept_guid": TEMPERATURE}]}, headers=KEY)
     assert r.status_code == 200
     assert r.get_json()["templates_ready"] == ["pdhc_vitals.v1"]
 

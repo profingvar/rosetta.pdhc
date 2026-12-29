@@ -6,7 +6,8 @@
   <p>{{ obs_count }} observations cached</p>
   <div class="button-group">
     <a href="{{ url_for('views.landing') }}" class="btn btn-secondary btn-sm">← Back</a>
-    <form method="post" action="{{ url_for('views.convert', guid=patient_guid) }}" style="margin:0;">
+    <form method="post" action="{{ url_for('views.convert', guid=patient_guid) }}" style="margin:0;"
+          onsubmit="return confirm('Re-convert all cached observations for this patient into FHIR, openEHR and OMOP?');">
       <button type="submit" class="btn btn-primary btn-sm">Re-convert all</button>
     </form>
   </div>

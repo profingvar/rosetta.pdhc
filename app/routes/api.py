@@ -1,9 +1,11 @@
 """REST API — FHIR, openEHR, OMOP per patient."""
 from __future__ import annotations
 
+import hmac
 from datetime import datetime, timezone
 from flask import Blueprint, jsonify, abort, request, current_app
 from app.models import FhirRepresentation, OpenEhrRepresentation, OmopMeasurement
+from app.auth import require_patient_in_scope
 from app.services.analysis_consent import check_patient_allowed
 from app.services.x1_audit import x1_read_audit
 from app.services import realisability
@@ -13,8 +15,16 @@ bp = Blueprint("api", __name__, url_prefix="/api/v1")
 
 
 def _service_key_ok():
-    key = current_app.config.get("ROSETTA_SERVICE_KEY", "")
-    return (not key) or request.headers.get("X-Service-Key") == key
+    """DEBT-30: fail closed and compare in constant time.
+
+    An unset/blank ROSETTA_SERVICE_KEY no longer opens the endpoint: every
+    call is refused (401) until the shared key is configured.
+    """
+    key = (current_app.config.get("ROSETTA_SERVICE_KEY") or "").strip()
+    if not key:
+        return False
+    supplied = request.headers.get("X-Service-Key") or ""
+    return hmac.compare_digest(supplied.encode("utf-8"), key.encode("utf-8"))
 
 
 def _concept_guids_from_body(data):
@@ -34,9 +44,9 @@ def _concept_guids_from_body(data):
 def openehr_realisable():
     """Can a PlanDef's concepts be rendered into an openEHR template? (#523)
 
-    Modelling-metadata only — no patient data, no DB. Service-key guarded when
-    ``ROSETTA_SERVICE_KEY`` is configured (so plan.pdhc can proxy it); open in
-    dev (AUTH_MODE=off / no key). Body: ``{"concept_guids": [...]}`` or a
+    Modelling-metadata only — no patient data, no DB. Service-key guarded
+    (``ROSETTA_SERVICE_KEY``, shared with plan.pdhc); with no key configured
+    the endpoint refuses every call (DEBT-30 fail-closed). Body: ``{"concept_guids": [...]}`` or a
     plandef-shaped payload (``transactions``/``goals`` with ``concept_guid``).
     """
     if not _service_key_ok():
@@ -65,6 +75,7 @@ def openehr_template_spec():
 
 @bp.get("/patient/<guid>/fhir")
 def patient_fhir(guid):
+    require_patient_in_scope(guid)  # DEBT-29 — caller's organisations only
     check_patient_allowed(guid)  # #422 — EHDS/research/qreg consent
     rows = FhirRepresentation.query.filter_by(patient_guid=guid).all()
     if not rows:
@@ -82,6 +93,7 @@ def patient_fhir(guid):
 
 @bp.get("/patient/<guid>/openehr")
 def patient_openehr(guid):
+    require_patient_in_scope(guid)  # DEBT-29 — caller's organisations only
     check_patient_allowed(guid)  # #422
     rows = OpenEhrRepresentation.query.filter_by(patient_guid=guid).all()
     if not rows:
@@ -99,6 +111,7 @@ def patient_openehr(guid):
 
 @bp.get("/patient/<guid>/omop")
 def patient_omop(guid):
+    require_patient_in_scope(guid)  # DEBT-29 — caller's organisations only
     check_patient_allowed(guid)  # #422
     rows = OmopMeasurement.query.filter_by(person_id=guid).all()
     if not rows:

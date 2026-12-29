@@ -1,7 +1,9 @@
 import os
 import logging
+import secrets
 from datetime import datetime, timezone
 from flask import Flask, jsonify
+from werkzeug.middleware.proxy_fix import ProxyFix
 from flask_migrate import Migrate
 from app.models import db
 from app.eps_env import eps_env
@@ -14,12 +16,57 @@ def _results_dir():
     return root
 
 
+# DEBT-30 / INV-04 — values that must never sign a production session.
+_PLACEHOLDER_SECRETS = {
+    "dev", "development", "secret", "changeme", "change-me", "change_me",
+    "replace-me", "replace-me-with-random-string", "test", "testing",
+}
+# Only these switch the boot guards off. FLASK_ENV is deliberately NOT one of
+# them: the live .env still carries a stale FLASK_ENV=development.
+_DEV_ENVS = {"development", "dev", "test", "testing"}
+
+
+def _is_dev_or_test(app) -> bool:
+    if app.config.get("TESTING"):
+        return True
+    return (os.environ.get("ROSETTA_ENV", "").strip().lower() in _DEV_ENVS)
+
+
+def _enforce_boot_guards(app) -> None:
+    """INV-04 fail-closed: refuse to boot an insecure production config.
+
+    Outside testing/development (TESTING=True or ROSETTA_ENV=development):
+    AUTH_MODE must be "sso", SECRET_KEY must be a real value, and
+    DATABASE_URL must be set and not SQLite. Inside dev/test an empty
+    SECRET_KEY gets a random per-process key instead of a guessable one.
+    """
+    secret = (app.config.get("SECRET_KEY") or "").strip()
+    if _is_dev_or_test(app):
+        if not secret:
+            app.config["SECRET_KEY"] = secrets.token_hex(32)
+        return
+    problems = []
+    if app.config.get("AUTH_MODE") != "sso":
+        problems.append("AUTH_MODE must be 'sso' (AUTH_MODE=off is dev/test only)")
+    if not secret or secret.lower() in _PLACEHOLDER_SECRETS or len(secret) < 16:
+        problems.append("SECRET_KEY is empty, a placeholder or too short")
+    db_url = (app.config.get("DATABASE_URL") or "").strip()
+    if not db_url or db_url.lower().startswith("sqlite"):
+        problems.append("DATABASE_URL is empty or SQLite")
+    if problems:
+        raise RuntimeError(
+            "rosetta.pdhc refuses to start (INV-04 fail-closed): "
+            + "; ".join(problems)
+            + ". Set ROSETTA_ENV=development for local development.")
+
+
 def create_app(config=None):
     app = Flask(__name__)
     app.config.from_mapping(
-        SECRET_KEY=os.environ.get("SECRET_KEY", "dev"),
+        SECRET_KEY=os.environ.get("SECRET_KEY", ""),
         DATABASE_URL=os.environ.get("DATABASE_URL", ""),
-        AUTH_MODE=os.environ.get("AUTH_MODE", "off"),
+        # DEBT-30: fail closed — SSO unless explicitly switched off (dev/test only).
+        AUTH_MODE=os.environ.get("AUTH_MODE", "sso").strip().lower() or "sso",
         GATEWAY_BASE_URL=os.environ.get("GATEWAY_BASE_URL", ""),
         # #422 — consent verdicts (analysis-filter) come from eps.pdhc
         # (formerly ips.pdhc). #1018: EPS_BASE_URL first, the deprecated
@@ -50,6 +97,11 @@ def create_app(config=None):
     )
     if config:
         app.config.update(config)
+    _enforce_boot_guards(app)
+
+    # DEBT-30: nginx terminates TLS and proxies to gunicorn; trust exactly one
+    # hop of X-Forwarded-For/-Proto/-Host so url_for/request.url are https.
+    app.wsgi_app = ProxyFix(app.wsgi_app, x_for=1, x_proto=1, x_host=1)
 
     app.config["SQLALCHEMY_DATABASE_URI"] = app.config.get("DATABASE_URL") or "sqlite:///:memory:"
     app.config["SQLALCHEMY_TRACK_MODIFICATIONS"] = False
@@ -86,8 +138,7 @@ def create_app(config=None):
     db.init_app(app)
     Migrate(app, db, directory=os.path.join(os.path.dirname(__file__), "migrations"))
 
-    from app.auth import register_cli, install_request_loader
-    register_cli(app)
+    from app.auth import install_request_loader
     install_request_loader(app)
     from app.services.disclosure import register_cli as register_disclosure_cli
     register_disclosure_cli(app)
@@ -124,7 +175,6 @@ def create_app(config=None):
             status=status,
             service="rosetta.pdhc",
             database="connected" if db_ok else "unavailable",
-            auth_mode=app.config["AUTH_MODE"],
         )
         resp.headers["Access-Control-Allow-Origin"] = "https://www.pdhc.se"
         resp.headers["Access-Control-Allow-Methods"] = "GET"
@@ -184,10 +234,10 @@ def create_app(config=None):
                     {
                         "type": "Composition",
                         "documentation": (
-                            "openEHR Compositions (archetype openEHR-EHR-COMPOSITION.report-result.v1). "
-                            "Each observation is mapped to an openEHR OBSERVATION with DV_QUANTITY data. "
+                            "openEHR compositions in FLAT (simSDT) format, one per PDHC "
+                            "operational template (e.g. pdhc_vitals.v1), keyed by template_id. "
                             "GET /api/v1/patient/{guid}/openehr returns all compositions for a patient. "
-                            "This is a non-FHIR endpoint returning openEHR JSON."
+                            "This is a non-FHIR endpoint returning openEHR FLAT JSON."
                         ),
                     },
                 ],
@@ -202,8 +252,9 @@ def create_app(config=None):
                         "definition": "GET /api/v1/patient/{guid}/openehr",
                         "documentation": (
                             "Returns openEHR Compositions for a patient. Response: "
-                            "{patient_guid, total, compositions: [...]}. "
-                            "Each composition follows openEHR-EHR-COMPOSITION.report-result.v1."
+                            "{patient_guid, total, format: \"flat\", "
+                            "compositions: [{template_id, flat}]}. "
+                            "Each composition is FLAT (simSDT) JSON for its template_id."
                         ),
                     },
                     {
