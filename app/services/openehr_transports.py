@@ -54,6 +54,20 @@ class UploadResult:
         return f"UploadResult(ok={self.ok}, id={self.composition_id!r}, status={self.status})"
 
 
+#: Schemes the ASHA transport may open. urllib's opener also serves ``file:``
+#: and ``ftp:``, so a misconfigured OEHR_BASE must fail here, not read a local
+#: file (T-0004, PDHC-MDR-02 s5, ruff S310).
+_ALLOWED_SCHEMES = ("https", "http")
+
+
+def require_http_url(url):
+    """Return ``url`` unchanged if its scheme is http(s); raise ValueError otherwise."""
+    scheme = urllib.parse.urlsplit(url).scheme.lower()
+    if scheme not in _ALLOWED_SCHEMES:
+        raise ValueError(f"refusing non-HTTP(S) URL scheme {scheme!r} for openEHR transport")
+    return url
+
+
 def _flat_str(flat):
     """Accept a dict or a JSON string; return the JSON string to POST."""
     return flat if isinstance(flat, str) else json.dumps(flat)
@@ -74,7 +88,7 @@ class AshaTransport:
     _GUID = r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}"
 
     def __init__(self, base=None, user=None, password=None, instance="cdr1", timeout=90):
-        self.base = (base or self.DEFAULT_BASE).rstrip("/")
+        self.base = require_http_url((base or self.DEFAULT_BASE).rstrip("/"))
         self.user = user
         self.password = password
         self.instance = instance or "cdr1"
@@ -92,14 +106,15 @@ class AshaTransport:
         return self._op
 
     def _get(self, url):
-        return self._opener().open(url, timeout=self.timeout).read().decode("utf-8", "replace")
+        return self._opener().open(
+            require_http_url(url), timeout=self.timeout).read().decode("utf-8", "replace")
 
     def _post(self, url, fields):
         """POST urlencoded form fields; returns (status, body). A 4xx does not
         raise — its body is the point (the CDR's rejection reason)."""
         body = urllib.parse.urlencode(fields).encode()
-        req = urllib.request.Request(
-            url, body, {"Content-Type": "application/x-www-form-urlencoded"})
+        req = urllib.request.Request(  # noqa: S310  # justified: URL passed through require_http_url on the next line (T-0004)
+            require_http_url(url), body, {"Content-Type": "application/x-www-form-urlencoded"})
         try:
             resp = self._opener().open(req, timeout=self.timeout)
             return resp.getcode(), resp.read().decode("utf-8", "replace")

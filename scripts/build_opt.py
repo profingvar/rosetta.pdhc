@@ -268,7 +268,7 @@ def adl_term_bindings(adl_text: str):
 class Archetype:
     def __init__(self, archetype_id, xml_path, adl_path):
         self.archetype_id = archetype_id
-        root = ET.parse(xml_path).getroot()
+        root = ET.parse(xml_path).getroot()  # noqa: S314  # justified: build-time script; input is a vendored, version-controlled archetype under ARCHETYPE_DIR, never user-supplied (T-0004)
         aid = root.find(_O + "archetype_id/" + _O + "value").text
         if aid != archetype_id:
             raise BuildError("%s holds %s, not %s" % (xml_path, aid, archetype_id))

@@ -178,6 +178,15 @@ def test_backoff_due_helper():
 
 # -- transport factory + ASHA classifier ------------------------------------
 
+def test_asha_transport_refuses_non_http_base():
+    """T-0004 (ruff S310): urllib would open file:/ftp:, so the base is checked."""
+    import pytest
+    for bad in ("file:///etc/passwd", "ftp://example.org", "openehr.phanera.se"):
+        with pytest.raises(ValueError):
+            AshaTransport(base=bad)
+    assert AshaTransport(base="https://x/").base == "https://x"
+
+
 def test_build_transport_selects_by_config():
     with _app(OPENEHR_DELIVERY_TRANSPORT="asha", OEHR_BASE="https://x").app_context():
         assert isinstance(build_transport(), AshaTransport)

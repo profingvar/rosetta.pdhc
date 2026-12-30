@@ -17,7 +17,7 @@ def upload(path):
              (("__RequestVerificationToken", tok), ("instanceName", INST), ("tab", "hantera"))]
     parts.append(f'--{bnd}\r\nContent-Disposition: form-data; name="templateFile"; filename="{os.path.basename(path)}"\r\nContent-Type: application/xml\r\n\r\n'.encode() + data + b"\r\n")
     body = b"".join(parts) + f"--{bnd}--\r\n".encode()
-    req = urllib.request.Request(f"{t.base}/Tools/Templates?handler=Upload", body, {"Content-Type": f"multipart/form-data; boundary={bnd}"})
+    req = urllib.request.Request(f"{t.base}/Tools/Templates?handler=Upload", body, {"Content-Type": f"multipart/form-data; boundary={bnd}"})  # noqa: S310  # justified: t.base is scheme-checked by AshaTransport.__init__ (T-0004)
     try: r = op.open(req, timeout=120); code, out = r.getcode(), r.read().decode("utf-8", "replace")
     except urllib.error.HTTPError as e: code, out = e.code, e.read().decode("utf-8", "replace")
     msg = re.sub(r"\s+", " ", re.sub(r"<[^>]+>", " ", html.unescape(out)))
@@ -36,7 +36,7 @@ def verify(tid, path):
              (("__RequestVerificationToken", tok), ("instanceName", INST), ("tab", "validera"), ("templateId", tid), ("verifyMethod", "file"))]
     parts.append(f'--{bnd}\r\nContent-Disposition: form-data; name="compositionFile"; filename="c.json"\r\nContent-Type: application/json\r\n\r\n'.encode() + data + b"\r\n")
     body = b"".join(parts) + f"--{bnd}--\r\n".encode()
-    req = urllib.request.Request(f"{t.base}/Tools/Templates?tab=validera&handler=Verify", body, {"Content-Type": f"multipart/form-data; boundary={bnd}"})
+    req = urllib.request.Request(f"{t.base}/Tools/Templates?tab=validera&handler=Verify", body, {"Content-Type": f"multipart/form-data; boundary={bnd}"})  # noqa: S310  # justified: t.base is scheme-checked by AshaTransport.__init__ (T-0004)
     try: r = op.open(req, timeout=120); code, out = r.getcode(), r.read().decode("utf-8", "replace")
     except urllib.error.HTTPError as e: code, out = e.code, e.read().decode("utf-8", "replace")
     msg = re.sub(r"\s+", " ", re.sub(r"<script.*?</script>|<style.*?</style>", " ", html.unescape(out), flags=re.S))

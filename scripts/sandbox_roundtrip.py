@@ -78,6 +78,9 @@ def run_roundtrip(base=None, user=None, password=None, instance=INSTANCE, cleanu
     failure. Credentials come from args or OEHR_USER/OEHR_PASS.
     """
     base = (base or os.environ.get("OEHR_BASE", "https://openehr.phanera.se")).rstrip("/")
+    # urllib also opens file: and ftp:; refuse anything but http(s) (T-0004, ruff S310).
+    if urllib.parse.urlsplit(base).scheme.lower() not in ("https", "http"):
+        raise ValueError(f"OEHR_BASE must be an http(s) URL, got {base!r}")
     user = user or os.environ["OEHR_USER"]
     password = password or os.environ["OEHR_PASS"]
     if cleanup is None:
@@ -90,7 +93,7 @@ def run_roundtrip(base=None, user=None, password=None, instance=INSTANCE, cleanu
 
     def post(u, fields):
         body = urllib.parse.urlencode(fields).encode()
-        req = urllib.request.Request(u, body, {"Content-Type": "application/x-www-form-urlencoded"})
+        req = urllib.request.Request(u, body, {"Content-Type": "application/x-www-form-urlencoded"})  # noqa: S310  # justified: u is built from base, whose scheme is checked above (T-0004)
         return op.open(req, timeout=90).read().decode("utf-8", "replace")
 
     # 1 — login
