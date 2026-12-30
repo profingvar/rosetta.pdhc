@@ -68,8 +68,34 @@ def _canonical_from_resource(resource: dict) -> dict | None:
     return None
 
 
+#: T-0019: any ONE of these marks a PDHC Clinical Note.
+NOTE_CONCEPT_GUID = "00000000-0000-4000-8000-00000000c101"
+NOTE_LOINC = "34109-9"
+NOTE_CATEGORY = "clinical-note"
+
+
+def _codes(concept) -> set[str]:
+    codings = concept.get("coding") if isinstance(concept, dict) else None
+    return {str(c.get("code") or "").strip().lower()
+            for c in (codings if isinstance(codings, list) else [])
+            if isinstance(c, dict)}
+
+
+def is_clinical_note(resource: dict) -> bool:
+    """A Clinical Note is free text about a patient. rosetta serves analysis,
+    so a note is never cached or re-represented here (T-0019). Fails closed:
+    a note that lost its concept coding is still recognised."""
+    canonical = _canonical_from_resource(resource)
+    guid = canonical.get("concept_guid") if isinstance(canonical, dict) else None
+    categories = resource.get("category")
+    return (str(guid or "").strip().lower() == NOTE_CONCEPT_GUID
+            or bool(_codes(resource.get("code")) & {NOTE_CONCEPT_GUID, NOTE_LOINC})
+            or any(NOTE_CATEGORY in _codes(c)
+                   for c in (categories if isinstance(categories, list) else [])))
+
+
 def normalise(resource: dict, org_guid: str) -> NormalisedObservation | None:
-    if resource.get("resourceType") != "Observation":
+    if resource.get("resourceType") != "Observation" or is_clinical_note(resource):
         return None
     obs_guid = resource.get("id")
     subject = (resource.get("subject") or {}).get("reference", "")
