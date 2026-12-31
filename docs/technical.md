@@ -342,6 +342,10 @@ filter, #422), `test_reform_scope` (Zone-1 org scoping, #417), `test_session_pro
 `test_concept_map` (#503 registry), `test_qc_rosetta_hardening` (DEBT-29/30:
 org scoping, service key, boot guards, login redirect/state).
 
+## Clinical Note Exclusion (T-0019)
+
+`rosetta.pdhc` serves secondary analysis (FHIR, openEHR, OMOP) and **never caches or re-represents free-text Clinical Notes**. In `app/services/gateway_client.py`, `is_clinical_note()` fails closed on any single marker — concept GUID `00000000-0000-4000-8000-00000000c101`, LOINC `34109-9`, or category `clinical-note` — and drops the resource before caching (`app/tests/test_clinical_note_t0019.py`).
+
 ## Port Allocation
 
 All ports bind to `127.0.0.1` (loopback only); external traffic arrives
